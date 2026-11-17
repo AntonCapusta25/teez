@@ -44,12 +44,13 @@ export interface ContactSubmission {
 
 import { addLead } from './adminStore';
 
-export function isBotSpam(name: string, date?: string, honeypot?: string): boolean {
+export function isBotSpam(name: string, trialPreferredDate?: string, honeypot?: string): boolean {
   // 1. Hidden honeypot was filled
   if (honeypot && honeypot.trim().length > 0) return true;
 
-  // 2. Automated scanner probe date (e.g. 1970-05-31)
-  if (date && (date.startsWith('1970') || date.startsWith('197') || new Date(date).getFullYear() < 2024)) {
+  // 2. Automated scanner probe date (e.g. 1970-05-31) ONLY for trial lesson preferred date!
+  // Note: NEVER check birth_date here because student birth years (e.g. 2005) are in the past!
+  if (trialPreferredDate && (trialPreferredDate.startsWith('1970') || trialPreferredDate.startsWith('197') || new Date(trialPreferredDate).getFullYear() < 2024)) {
     return true;
   }
 
@@ -98,7 +99,8 @@ export async function submitTrialLesson(data: TrialLessonSubmission & { honeypot
 }
 
 export async function submitRegistration(data: RegistrationSubmission & { honeypot?: string }) {
-  if (isBotSpam(data.full_name, data.birth_date, data.honeypot)) {
+  // Pass undefined for trialPreferredDate so birth dates are never rejected!
+  if (isBotSpam(data.full_name, undefined, data.honeypot)) {
     console.warn('[Anti-Spam] Dropped automated bot registration submission:', data.full_name);
     return { success: true, mode: 'filtered' };
   }
