@@ -42,7 +42,7 @@ export interface ContactSubmission {
   message: string;
 }
 
-import { addLead } from './adminStore';
+import { addLead, triggerEmailNotification, type Lead } from './adminStore';
 
 export function isBotSpam(name: string, trialPreferredDate?: string, honeypot?: string): boolean {
   // 1. Hidden honeypot was filled
@@ -63,39 +63,71 @@ export function isBotSpam(name: string, trialPreferredDate?: string, honeypot?: 
   return false;
 }
 
+async function persistAndNotify(
+  leadData: Omit<Lead, 'id' | 'createdAt' | 'status'>,
+  table: string,
+  row: Record<string, unknown>,
+  localStorageKey: string
+): Promise<{ success: boolean; mode: string }> {
+  const newLead = addLead(leadData, true);
+
+  const emailPromise = triggerEmailNotification(newLead);
+  const supabasePromise = (async () => {
+    if (!isSupabaseConfigured || !supabase) return { ok: false, reason: 'not_configured' };
+    const { error } = await supabase.from(table).insert([row]);
+    if (error) throw error;
+    return { ok: true };
+  })();
+
+  const [emailSettled, supabaseSettled] = await Promise.allSettled([emailPromise, supabasePromise]);
+
+  const emailOk = emailSettled.status === 'fulfilled' && emailSettled.value.success;
+  const supabaseOk = supabaseSettled.status === 'fulfilled' && supabaseSettled.value.ok;
+
+  if (!supabaseOk) {
+    if (supabaseSettled.status === 'rejected') {
+      console.warn(`[Supabase Fallback] ${table} insert failed:`, supabaseSettled.reason);
+    }
+    const existing = JSON.parse(localStorage.getItem(localStorageKey) || '[]');
+    existing.push({ ...row, created_at: new Date().toISOString() });
+    localStorage.setItem(localStorageKey, JSON.stringify(existing));
+  }
+
+  if (!emailOk && !supabaseOk) {
+    throw new Error('Zowel e-mailverzending als database-opslag is mislukt.');
+  }
+
+  return {
+    success: true,
+    mode: supabaseOk ? 'supabase' : 'email_and_local',
+  };
+}
+
 export async function submitTrialLesson(data: TrialLessonSubmission & { honeypot?: string }) {
   if (isBotSpam(data.name, data.preferred_date, data.honeypot)) {
     console.warn('[Anti-Spam] Dropped automated bot trial lesson submission:', data.name);
     return { success: true, mode: 'filtered' };
   }
 
-  // Always register in Admin CRM store
-  addLead({
-    type: 'trial_lesson',
-    name: data.name,
-    email: data.email,
-    phone: data.phone,
-    preferredDate: data.preferred_date,
-    notes: data.notes,
-  });
-
-  if (isSupabaseConfigured && supabase) {
-    const { error } = await supabase.from('trial_lessons').insert([{
+  return persistAndNotify(
+    {
+      type: 'trial_lesson',
+      name: data.name,
+      email: data.email,
+      phone: data.phone,
+      preferredDate: data.preferred_date,
+      notes: data.notes,
+    },
+    'trial_lessons',
+    {
       name: data.name,
       email: data.email,
       phone: data.phone,
       preferred_date: data.preferred_date,
       notes: data.notes,
-    }]);
-    if (error) throw error;
-    return { success: true, mode: 'supabase' };
-  } else {
-    // Local storage fallback
-    const existing = JSON.parse(localStorage.getItem('teez_trial_lessons') || '[]');
-    existing.push({ ...data, created_at: new Date().toISOString() });
-    localStorage.setItem('teez_trial_lessons', JSON.stringify(existing));
-    return { success: true, mode: 'local' };
-  }
+    },
+    'teez_trial_lessons'
+  );
 }
 
 export async function submitRegistration(data: RegistrationSubmission & { honeypot?: string }) {
@@ -105,23 +137,22 @@ export async function submitRegistration(data: RegistrationSubmission & { honeyp
     return { success: true, mode: 'filtered' };
   }
 
-  // Always register in Admin CRM store
-  addLead({
-    type: 'registration',
-    name: data.full_name,
-    email: data.email,
-    phone: data.phone,
-    gender: data.gender,
-    birthDate: data.birth_date,
-    birthPlace: data.birth_place,
-    address: data.address,
-    postalCity: data.postal_city,
-    packageChoice: data.package_choice,
-    notes: data.notes,
-  });
-
-  if (isSupabaseConfigured && supabase) {
-    const { error } = await supabase.from('registrations').insert([{
+  return persistAndNotify(
+    {
+      type: 'registration',
+      name: data.full_name,
+      email: data.email,
+      phone: data.phone,
+      gender: data.gender,
+      birthDate: data.birth_date,
+      birthPlace: data.birth_place,
+      address: data.address,
+      postalCity: data.postal_city,
+      packageChoice: data.package_choice,
+      notes: data.notes,
+    },
+    'registrations',
+    {
       full_name: data.full_name,
       gender: data.gender,
       email: data.email,
@@ -132,16 +163,9 @@ export async function submitRegistration(data: RegistrationSubmission & { honeyp
       postal_city: data.postal_city,
       package_choice: data.package_choice,
       notes: data.notes,
-    }]);
-    if (error) throw error;
-    return { success: true, mode: 'supabase' };
-  } else {
-    // Local storage fallback
-    const existing = JSON.parse(localStorage.getItem('teez_registrations') || '[]');
-    existing.push({ ...data, created_at: new Date().toISOString() });
-    localStorage.setItem('teez_registrations', JSON.stringify(existing));
-    return { success: true, mode: 'local' };
-  }
+    },
+    'teez_registrations'
+  );
 }
 
 export async function submitContact(data: ContactSubmission & { honeypot?: string }) {
@@ -151,30 +175,22 @@ export async function submitContact(data: ContactSubmission & { honeypot?: strin
   }
 
   const isCallback = data.message.includes('Terugbelverzoek');
-  // Always register in Admin CRM store
-  addLead({
-    type: isCallback ? 'callback' : 'contact',
-    name: data.name,
-    email: data.email,
-    phone: data.phone,
-    message: data.message,
-  });
-
-  if (isSupabaseConfigured && supabase) {
-    const { error } = await supabase.from('contact_messages').insert([{
+  return persistAndNotify(
+    {
+      type: isCallback ? 'callback' : 'contact',
       name: data.name,
       email: data.email,
       phone: data.phone,
       message: data.message,
-    }]);
-    if (error) throw error;
-    return { success: true, mode: 'supabase' };
-  } else {
-    // Local storage fallback
-    const existing = JSON.parse(localStorage.getItem('teez_contact_messages') || '[]');
-    existing.push({ ...data, created_at: new Date().toISOString() });
-    localStorage.setItem('teez_contact_messages', JSON.stringify(existing));
-    return { success: true, mode: 'local' };
-  }
+    },
+    'contact_messages',
+    {
+      name: data.name,
+      email: data.email,
+      phone: data.phone,
+      message: data.message,
+    },
+    'teez_contact_messages'
+  );
 }
 

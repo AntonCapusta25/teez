@@ -224,7 +224,7 @@ export async function syncLeadsWithSupabase(): Promise<Lead[]> {
 }
 
 
-export function addLead(leadData: Omit<Lead, 'id' | 'createdAt' | 'status'>): Lead {
+export function addLead(leadData: Omit<Lead, 'id' | 'createdAt' | 'status'>, skipEmail = false): Lead {
   const leads = getAllLeads();
   const newLead: Lead = {
     ...leadData,
@@ -235,10 +235,12 @@ export function addLead(leadData: Omit<Lead, 'id' | 'createdAt' | 'status'>): Le
   leads.unshift(newLead);
   saveLeads(leads);
 
-  // Trigger email notification if configured
-  triggerEmailNotification(newLead).catch((err) => {
-    console.warn('[Admin Dispatch] Email notification warning:', err);
-  });
+  if (!skipEmail) {
+    // Trigger email notification if configured
+    triggerEmailNotification(newLead).catch((err) => {
+      console.warn('[Admin Dispatch] Email notification warning:', err);
+    });
+  }
 
   return newLead;
 }
